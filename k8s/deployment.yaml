@@ -1,0 +1,82 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: flask-app
+  namespace: app
+  labels:
+    app: flask-app
+    version: "1.0"
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: flask-app
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0    # zero-downtime: never go below desired count
+      maxSurge: 1          # spin up 1 extra during rollout
+  template:
+    metadata:
+      labels:
+        app: flask-app
+        version: "1.0"
+    spec:
+      # Security context — run as non-root
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+
+      containers:
+        - name: flask-app
+          image: YOUR_ECR_URI:latest   # replace with ECR image after push
+          ports:
+            - containerPort: 8080
+          env:
+            - name: ENVIRONMENT
+              value: "dev"
+            - name: PORT
+              value: "8080"
+
+          resources:
+            requests:
+              cpu: "100m"      # 0.1 vCPU — what Kubernetes schedules on
+              memory: "128Mi"
+            limits:
+              cpu: "250m"      # burst up to 0.25 vCPU
+              memory: "256Mi"  # OOM-killed if exceeded
+
+          # Liveness: restart container if it stops responding
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            failureThreshold: 3
+
+          # Readiness: remove from Service endpoints until healthy
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+
+          # Drop all capabilities, read-only root filesystem
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+
+      # Spread pods across AZs for HA
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app: flask-app
